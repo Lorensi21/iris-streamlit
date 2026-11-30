@@ -34,8 +34,7 @@ A **PJATK SUML** (Machine Learning Systems) course project: a machine learning m
 ├── .dockerignore
 ├── model.joblib               Trained classifier
 ├── train_model.py             Training script
-├── requirements.txt           App dependencies (pinned)
-├── requirements-dev.txt       App + test dependencies
+├── requirements.txt           App and test dependencies (pinned)
 └── pytest.ini
 ```
 
@@ -61,7 +60,7 @@ Then open http://localhost:8501, enter the four measurements in cm, and click **
 ```bash
 python3.12 -m venv .venv
 source .venv/bin/activate
-pip install -r requirements-dev.txt
+pip install -r requirements.txt
 streamlit run app/app.py
 ```
 
