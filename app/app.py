@@ -9,7 +9,7 @@ if CURRENT_DIR not in sys.path:
 from predict import predict
 
 st.set_page_config(
-    page_title="Iris Species Predictor",
+    page_title="Iris Species Predictor2",
     page_icon="🌸",
     layout="centered"
 )
