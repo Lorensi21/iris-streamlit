@@ -46,6 +46,8 @@ Pull the published image:
 docker run -p 8501:8501 ghcr.io/lorensi21/iris-streamlit:latest
 ```
 
+The image is multi-platform: it is published for both `linux/amd64` (Intel/AMD: most Windows and Linux PCs, older Intel Macs) and `linux/arm64` (Apple Silicon Macs, ARM servers, Raspberry Pi). Docker picks the right one automatically.
+
 Or build it yourself from the project root:
 
 ```bash
@@ -99,8 +101,8 @@ Every push runs the **Iris CI** workflow on an Ubuntu runner:
 1. Check out the repository
 2. Set up Python 3.12 and install dependencies
 3. Run `pytest`
-4. Build the Docker image
+4. Build the Docker image for `linux/amd64` and `linux/arm64` (QEMU + Docker Buildx)
 5. Log in to GitHub Container Registry using the workflow's `GITHUB_TOKEN`
-6. Push the image as `ghcr.io/lorensi21/iris-streamlit:latest` and `:<commit-sha>`
+6. Push the multi-platform image as `ghcr.io/lorensi21/iris-streamlit:latest` and `:<commit-sha>`
 
 If the tests or the build fail, the following steps are skipped and no image is published.
