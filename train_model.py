@@ -1,141 +1,186 @@
+"""Train four Iris classifiers, track them in MLflow, and save the winner."""
+
+import json
 import os
+import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
 import joblib
-import numpy as np
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import mlflow
+import mlflow.sklearn
+from mlflow.models import infer_signature
 from sklearn.datasets import load_iris
-from sklearn.model_selection import train_test_split
+from sklearn.ensemble import RandomForestClassifier
 from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import accuracy_score, confusion_matrix
+from sklearn.metrics import (
+    ConfusionMatrixDisplay,
+    accuracy_score,
+    classification_report,
+    f1_score,
+    precision_score,
+    recall_score,
+    roc_auc_score,
+)
+from sklearn.model_selection import train_test_split
+from sklearn.neighbors import KNeighborsClassifier
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
+from sklearn.svm import SVC
+
+
+ROOT = Path(__file__).resolve().parent
+APP_DIR = ROOT / "app"
+EXPERIMENT_NAME = "iris-model-zoo"
+REGISTERED_MODEL_NAME = "IrisModel"
+PROJECT_VERSION = "v1.0.0"
+RANDOM_STATE = 42
+
+
+def build_models():
+    """Return candidate models in the required comparison order."""
+    return {
+        "Random Forest": RandomForestClassifier(
+            n_estimators=100, random_state=RANDOM_STATE
+        ),
+        "Logistic Regression": make_pipeline(
+            StandardScaler(), LogisticRegression(max_iter=200, random_state=RANDOM_STATE)
+        ),
+        "SVM": make_pipeline(
+            StandardScaler(),
+            SVC(C=1.0, kernel="rbf", probability=True, random_state=RANDOM_STATE),
+        ),
+        "KNN": make_pipeline(StandardScaler(), KNeighborsClassifier(n_neighbors=5)),
+    }
+
+
+def calculate_metrics(model, x_validation, y_validation):
+    """Calculate the metrics used to compare every candidate."""
+    predictions = model.predict(x_validation)
+    metrics = {
+        "accuracy": accuracy_score(y_validation, predictions),
+        "f1_macro": f1_score(y_validation, predictions, average="macro", zero_division=0),
+        "precision_macro": precision_score(
+            y_validation, predictions, average="macro", zero_division=0
+        ),
+        "recall_macro": recall_score(
+            y_validation, predictions, average="macro", zero_division=0
+        ),
+    }
+    try:
+        metrics["roc_auc"] = roc_auc_score(
+            y_validation,
+            model.predict_proba(x_validation),
+            multi_class="ovr",
+            average="macro",
+            labels=model.classes_,
+        )
+    except (AttributeError, ValueError):
+        # A missing value is preferable to a fabricated numeric ROC-AUC score.
+        pass
+    return predictions, metrics
+
+
+def log_artifacts(name, model, predictions, y_validation, target_names):
+    """Create and log the required per-run files while the MLflow run is active."""
+    with TemporaryDirectory(prefix="iris_mlflow_") as temporary_directory:
+        artifact_dir = Path(temporary_directory)
+        display = ConfusionMatrixDisplay.from_predictions(
+            y_validation,
+            predictions,
+            labels=[0, 1, 2],
+            display_labels=target_names,
+        )
+        display.ax_.set_title(f"{name} - validation")
+        plt.tight_layout()
+        plt.savefig(artifact_dir / "confusion_matrix.png", dpi=150)
+        plt.close()
+
+        report = classification_report(
+            y_validation, predictions, target_names=target_names, zero_division=0
+        )
+        (artifact_dir / "classification_report.txt").write_text(report, encoding="utf-8")
+        joblib.dump(model, artifact_dir / "model.joblib")
+        mlflow.log_artifacts(str(artifact_dir))
 
 
 def main():
-    print("=" * 70)
-    print("  PRACTICAL TASK: TRAIN, EVALUATE, AND SAVE YOUR FIRST ML MODEL")
-    print("=" * 70)
+    # MLflow prints Unicode status messages; CP1251 Windows consoles cannot encode them.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
-    # Step 1
-    print("\n" + "-" * 70)
-    print("STEP 1: Load and Explore the Dataset")
-    print("-" * 70)
+    tracking_uri = os.environ.get("MLFLOW_TRACKING_URI", "http://127.0.0.1:5000")
+    mlflow.set_tracking_uri(tracking_uri)
+    mlflow.set_experiment(EXPERIMENT_NAME)
 
     iris = load_iris()
-    X = iris.data
-    y = iris.target
-
-    n_samples, n_features = X.shape
-    feature_names = [str(f) for f in iris.feature_names]
-    target_names = [str(t) for t in iris.target_names]
-
-    print(f"* Number of samples: {n_samples}")
-    print(f"* Number of features: {n_features}")
-    print(f"* Feature names:     {feature_names}")
-    print(f"* Target/Class names:{target_names}")
-
-
-    # Step 2
-    print("\n" + "-" * 70)
-    print("STEP 2: Create Training and Test Sets")
-    print("-" * 70)
-
-    X_train, X_test, y_train, y_test = train_test_split(
-        X, y, test_size=0.20, random_state=42
+    x_train, x_validation, y_train, y_validation = train_test_split(
+        iris.data,
+        iris.target,
+        test_size=0.2,
+        random_state=RANDOM_STATE,
+        stratify=iris.target,
     )
 
-    print(f"* Total samples:    {len(X)}")
-    print(f"* Training samples: {len(X_train)} (80%)")
-    print(f"* Test samples:     {len(X_test)} (20%)")
-    print("* random_state:     42")
+    results = []
+    for name, model in build_models().items():
+        with mlflow.start_run(run_name=name) as run:
+            classifier = model.steps[-1][1] if hasattr(model, "steps") else model
+            mlflow.log_params(classifier.get_params(deep=False))
+            mlflow.log_params(
+                {
+                    "model_name": name,
+                    "scaling": hasattr(model, "steps"),
+                    "split_random_state": RANDOM_STATE,
+                    "validation_size": 0.2,
+                    "stratified": True,
+                }
+            )
+            mlflow.set_tags(
+                {"version": PROJECT_VERSION, "evaluation_split": "validation"}
+            )
 
+            model.fit(x_train, y_train)
+            predictions, metrics = calculate_metrics(model, x_validation, y_validation)
+            mlflow.log_metrics(metrics)
+            log_artifacts(name, model, predictions, y_validation, iris.target_names)
+            model_info = mlflow.sklearn.log_model(
+                model,
+                name="model",
+                signature=infer_signature(x_train, model.predict(x_train)),
+                input_example=x_train[:3],
+            )
+            results.append((name, model, metrics, run.info.run_id, model_info.model_uri))
+            print(f"{name}: F1-macro = {metrics['f1_macro']:.4f}")
 
-    # Step 3
-    print("\n" + "-" * 70)
-    print("STEP 3: Choose and Train a Classifier")
-    print("-" * 70)
+    winner = max(results, key=lambda result: result[2]["f1_macro"])
+    name, model, metrics, run_id, model_uri = winner
+    registered_model = mlflow.register_model(model_uri, REGISTERED_MODEL_NAME)
 
-    classifier_name = "Logistic Regression"
-    model = LogisticRegression(max_iter=200, random_state=42)
+    APP_DIR.mkdir(exist_ok=True)
+    model_path = APP_DIR / "model.joblib"
+    metadata_path = APP_DIR / "model_meta.json"
+    joblib.dump(model, model_path)
+    metadata = {
+        "best_model": name,
+        "metrics": metrics,
+        "mlflow_run_id": run_id,
+        "version": PROJECT_VERSION,
+        "registry_version": str(registered_model.version),
+    }
+    metadata_path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
 
-    print(f"* Selected algorithm: {classifier_name}")
-    print(f"* Training model on X_train ({len(X_train)} samples)...")
-    model.fit(X_train, y_train)
-    print("* Training complete!")
+    reloaded_model = joblib.load(model_path)
+    if not (reloaded_model.predict(x_validation) == model.predict(x_validation)).all():
+        raise RuntimeError("The saved model does not reproduce the winner's predictions.")
 
-
-    # Step 4
-    print("\n" + "-" * 70)
-    print("STEP 4: Make Predictions")
-    print("-" * 70)
-
-    y_pred = model.predict(X_test)
-
-    print("* Generated predictions for X_test (stored in 'y_pred').")
-    print("\nComparison of Actual vs Predicted (first 10 test samples):")
-    print(f"{'Sample #':<10}{'Actual (Index)':<16}{'Actual Name':<16}{'Predicted':<12}{'Predicted Name':<16}{'Match?'}")
-    print("-" * 78)
-    for i in range(min(10, len(y_test))):
-        act_idx = int(y_test[i])
-        pred_idx = int(y_pred[i])
-        match = "YES" if act_idx == pred_idx else "NO"
-        print(f"{i+1:<10}{act_idx:<16}{target_names[act_idx]:<16}{pred_idx:<12}{target_names[pred_idx]:<16}{match}")
-
-    # Step 5
-    print("\n" + "-" * 70)
-    print("STEP 5: Evaluate the Model")
-    print("-" * 70)
-
-    accuracy = accuracy_score(y_test, y_pred)
-    cm = confusion_matrix(y_test, y_pred)
-
-    print(f"Test Accuracy: {accuracy:.4f} ({accuracy * 100:.2f}%)")
-
-    print("\nConfusion Matrix:")
-    header = f"{'Actual \\ Predicted':<20}" + "".join(f"{name:>14}" for name in target_names)
-    print(header)
-    print("-" * len(header))
-    for i, row in enumerate(cm):
-        row_str = f"{target_names[i]:<20}" + "".join(f"{val:>14}" for val in row)
-        print(row_str)
-
-    correct_predictions = int(np.trace(cm))
-    incorrect_predictions = int(np.sum(cm) - correct_predictions)
-
-    print(f"\n* Correct predictions:   {correct_predictions} / {len(y_test)}")
-    print(f"* Incorrect predictions: {incorrect_predictions} / {len(y_test)}")
-
-
-    # Step 6 
-    print("\n" + "-" * 70)
-    print("STEP 6: Save the Trained Model")
-    print("-" * 70)
-
-    model_filename = "model.joblib"
-    joblib.dump(model, model_filename)
-
-    if os.path.exists(model_filename):
-        file_size = os.path.getsize(model_filename)
-        print(f"* Successfully saved trained model to: '{model_filename}'")
-        print(f"* Verification: File exists! (Size: {file_size} bytes)")
-    else:
-        print(f"* ERROR: Model file '{model_filename}' was not found!")
-
-    # Step 7
-    print("\n" + "-" * 70)
-    print("STEP 7: Load and Reuse the Model")
-    print("-" * 70)
-
-    print(f"* Loading model from '{model_filename}'...")
-    loaded_model = joblib.load(model_filename)
-    print("* Model loaded successfully without retraining!")
-
-    y_pred_loaded = loaded_model.predict(X_test)
-    loaded_accuracy = accuracy_score(y_test, y_pred_loaded)
-
-    print(f"* Original model accuracy: {accuracy:.4f}")
-    print(f"* Loaded model accuracy:   {loaded_accuracy:.4f}")
-
-    if np.isclose(accuracy, loaded_accuracy) and np.array_equal(y_pred, y_pred_loaded):
-        print("* Verification: MATCH! Both models produced identical predictions and accuracy.")
-    else:
-        print("* Verification: MISMATCH detected!")
+    print(f"Winner: {name}, F1-macro = {metrics['f1_macro']:.4f}")
+    print(f"{REGISTERED_MODEL_NAME} registry version: {registered_model.version}")
+    print(f"Saved model verified successfully. Winning MLflow run: {run_id}")
 
 
 if __name__ == "__main__":

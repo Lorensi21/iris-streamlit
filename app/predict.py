@@ -15,8 +15,8 @@ ALLOWED_MAX = TRAINING_MAX + RANGE_MARGIN * (TRAINING_MAX - TRAINING_MIN)
 def get_model_path():
     current_dir = os.path.dirname(os.path.abspath(__file__))
     candidates = [
-        os.path.join(current_dir, "..", "model.joblib"),
         os.path.join(current_dir, "model.joblib"),
+        os.path.join(current_dir, "..", "model.joblib"),
         "model.joblib",
     ]
     for path in candidates:

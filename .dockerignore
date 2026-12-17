@@ -9,3 +9,6 @@ venv/
 .pytest_cache/
 .github/
 tests/
+mlflow.db*
+mlruns/
+mlartifacts/
