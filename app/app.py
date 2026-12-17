@@ -1,5 +1,8 @@
 import os
 import sys
+import json
+from pathlib import Path
+
 import streamlit as st
 
 CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -82,4 +85,27 @@ if st.button("Predict", type="primary", use_container_width=True):
         st.warning(str(e))
     except Exception as e:
         st.error(f"Error during prediction: {e}")
+
+
+st.markdown("---")
+st.subheader("Model information")
+
+meta_path = Path(CURRENT_DIR) / "model_meta.json"
+if meta_path.exists():
+    try:
+        metadata = json.loads(meta_path.read_text(encoding="utf-8"))
+        metrics = metadata["metrics"]
+        st.write(f"Version: {metadata['version']}")
+        st.write(f"Best model: {metadata['best_model']}")
+        st.write(f"MLflow run: {metadata['mlflow_run_id']}")
+        st.write(f"Accuracy: {metrics['accuracy']:.4f}")
+        st.write(f"F1-macro: {metrics['f1_macro']:.4f}")
+        if "registry_version" in metadata:
+            st.write(f"Registry version: {metadata['registry_version']}")
+    except (KeyError, TypeError, ValueError, OSError) as error:
+        st.warning(f"Model metadata could not be read: {error}")
+else:
+    st.info("Run python train_model.py to generate model metadata.")
+
+st.link_button("Open MLflow UI", "http://localhost:5000")
 
